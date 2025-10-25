@@ -1,0 +1,626 @@
+-- Leg Reach Modifier Script with GUI
+-- Compatible with LÖVE framework and general Lua environments
+
+local LegReachModifier = {
+    -- Configuration
+    config = {
+        enabled = true,
+        showDebug = true,
+        currentLeg = "both", -- "left", "right", "both"
+        reachMultiplier = 2.0,
+        collisionTypes = {
+            kick = true,
+            tackle = true,
+            intercept = true,
+            slide = true
+        }
+    },
+    
+    -- Body part modifications
+    modifications = {
+        arms = {
+            enabled = false,
+            reachMultiplier = 1.5,
+            leftArm = true,
+            rightArm = true
+        },
+        head = {
+            enabled = false,
+            reachMultiplier = 1.3,
+            collisionSize = 1.2
+        },
+        ball = {
+            sizeMultiplier = 1.0,
+            collisionMultiplier = 1.0,
+            magnetEffect = false,
+            magnetRange = 50
+        },
+        body = {
+            collisionSize = 1.0,
+            speedMultiplier = 1.0
+        }
+    },
+    
+    -- GUI State
+    gui = {
+        visible = true,
+        windowX = 50,
+        windowY = 50,
+        windowWidth = 400,
+        windowHeight = 600,
+        tab = "main", -- "main", "body", "advanced"
+        dragging = false,
+        dragOffsetX = 0,
+        dragOffsetY = 0
+    },
+    
+    -- Game state hooks
+    gameHooks = {
+        originalCollisionFunc = nil,
+        originalKickFunc = nil,
+        originalTackleFunc = nil,
+        originalInterceptFunc = nil
+    }
+}
+
+-- GUI Helper Functions
+function LegReachModifier:initGUI()
+    self.gui.font = love.graphics.newFont(12)
+    self.gui.titleFont = love.graphics.newFont(16)
+    self.gui.buttonFont = love.graphics.newFont(10)
+end
+
+function LegReachModifier:drawGUI()
+    if not self.gui.visible then return end
+    
+    local g = love.graphics
+    local gui = self.gui
+    
+    -- Window background
+    g.setColor(0.1, 0.1, 0.1, 0.9)
+    g.rectangle("fill", gui.windowX, gui.windowY, gui.windowWidth, gui.windowHeight, 5, 5)
+    
+    -- Window border
+    g.setColor(0.3, 0.3, 0.3)
+    g.rectangle("line", gui.windowX, gui.windowY, gui.windowWidth, gui.windowHeight, 5, 5)
+    
+    -- Title bar
+    g.setColor(0.2, 0.2, 0.4)
+    g.rectangle("fill", gui.windowX, gui.windowY, gui.windowWidth, 30, 5, 5)
+    
+    -- Title
+    g.setColor(1, 1, 1)
+    g.setFont(self.gui.titleFont)
+    g.print("Leg Reach Modifier", gui.windowX + 10, gui.windowY + 5)
+    
+    -- Close button
+    g.setColor(0.8, 0.2, 0.2)
+    g.rectangle("fill", gui.windowX + gui.windowWidth - 25, gui.windowY + 5, 20, 20)
+    g.setColor(1, 1, 1)
+    g.print("X", gui.windowX + gui.windowWidth - 20, gui.windowY + 5)
+    
+    -- Tab buttons
+    local tabY = gui.windowY + 35
+    self:drawTab("Main", gui.windowX + 10, tabY, gui.tab == "main")
+    self:drawTab("Body", gui.windowX + 80, tabY, gui.tab == "body")
+    self:drawTab("Advanced", gui.windowX + 150, tabY, gui.tab == "advanced")
+    
+    -- Content area
+    local contentY = tabY + 30
+    g.setScissor(gui.windowX + 5, contentY, gui.windowWidth - 10, gui.windowHeight - 40)
+    
+    if gui.tab == "main" then
+        self:drawMainTab(contentY)
+    elseif gui.tab == "body" then
+        self:drawBodyTab(contentY)
+    elseif gui.tab == "advanced" then
+        self:drawAdvancedTab(contentY)
+    end
+    
+    g.setScissor()
+end
+
+function LegReachModifier:drawTab(text, x, y, active)
+    local g = love.graphics
+    g.setFont(self.gui.buttonFont)
+    
+    if active then
+        g.setColor(0.3, 0.5, 0.8)
+    else
+        g.setColor(0.2, 0.2, 0.2)
+    end
+    
+    g.rectangle("fill", x, y, 60, 25)
+    g.setColor(1, 1, 1)
+    g.rectangle("line", x, y, 60, 25)
+    g.print(text, x + 15, y + 5)
+end
+
+function LegReachModifier:drawMainTab(y)
+    local g = love.graphics
+    local x = self.gui.windowX + 10
+    local lineHeight = 25
+    
+    g.setFont(self.gui.font)
+    g.setColor(1, 1, 1)
+    
+    -- Enable/Disable
+    g.print("Enabled:", x, y)
+    self:drawCheckbox(x + 100, y, self.config.enabled)
+    
+    -- Leg selection
+    y = y + lineHeight
+    g.print("Leg Selection:", x, y)
+    self:drawRadioButton(x + 120, y, "Left", self.config.currentLeg == "left")
+    self:drawRadioButton(x + 180, y, "Right", self.config.currentLeg == "right")
+    self:drawRadioButton(x + 240, y, "Both", self.config.currentLeg == "both")
+    
+    -- Reach multiplier
+    y = y + lineHeight
+    g.print("Reach Multiplier:", x, y)
+    g.print(string.format("%.1fx", self.config.reachMultiplier), x + 150, y)
+    self:drawSlider(x + 200, y, 150, self.config.reachMultiplier, 1.0, 5.0)
+    
+    -- Collision types
+    y = y + lineHeight * 1.5
+    g.print("Collision Types:", x, y)
+    
+    for collisionType, enabled in pairs(self.config.collisionTypes) do
+        y = y + lineHeight
+        g.print(collisionType:gsub("^%l", string.upper)..":", x + 20, y)
+        self:drawCheckbox(x + 100, y, enabled)
+    end
+    
+    -- Quick presets
+    y = y + lineHeight * 2
+    g.print("Quick Presets:", x, y)
+    self:drawButton(x + 20, y + lineHeight, "Normal", 80, 25)
+    self:drawButton(x + 110, y + lineHeight, "Extended", 80, 25)
+    self:drawButton(x + 200, y + lineHeight, "Extreme", 80, 25)
+end
+
+function LegReachModifier:drawBodyTab(y)
+    local g = love.graphics
+    local x = self.gui.windowX + 10
+    local lineHeight = 25
+    
+    g.setFont(self.gui.font)
+    g.setColor(1, 1, 1)
+    
+    -- Arms section
+    g.print("Arms Modification:", x, y)
+    self:drawCheckbox(x + 150, y, self.modifications.arms.enabled)
+    
+    y = y + lineHeight
+    g.print("  Reach Multiplier:", x + 20, y)
+    g.print(string.format("%.1fx", self.modifications.arms.reachMultiplier), x + 150, y)
+    
+    y = y + lineHeight
+    g.print("  Left Arm:", x + 20, y)
+    self:drawCheckbox(x + 100, y, self.modifications.arms.leftArm)
+    g.print("  Right Arm:", x + 150, y)
+    self:drawCheckbox(x + 250, y, self.modifications.arms.rightArm)
+    
+    -- Head section
+    y = y + lineHeight * 1.5
+    g.print("Head Modification:", x, y)
+    self:drawCheckbox(x + 150, y, self.modifications.head.enabled)
+    
+    y = y + lineHeight
+    g.print("  Reach Multiplier:", x + 20, y)
+    g.print(string.format("%.1fx", self.modifications.head.reachMultiplier), x + 150, y)
+    
+    y = y + lineHeight
+    g.print("  Collision Size:", x + 20, y)
+    g.print(string.format("%.1fx", self.modifications.head.collisionSize), x + 150, y)
+    
+    -- Ball section
+    y = y + lineHeight * 1.5
+    g.print("Ball Modification:", x, y)
+    
+    y = y + lineHeight
+    g.print("  Size Multiplier:", x + 20, y)
+    g.print(string.format("%.1fx", self.modifications.ball.sizeMultiplier), x + 150, y)
+    
+    y = y + lineHeight
+    g.print("  Collision Multiplier:", x + 20, y)
+    g.print(string.format("%.1fx", self.modifications.ball.collisionMultiplier), x + 150, y)
+    
+    y = y + lineHeight
+    g.print("  Magnet Effect:", x + 20, y)
+    self:drawCheckbox(x + 120, y, self.modifications.ball.magnetEffect)
+    
+    y = y + lineHeight
+    g.print("  Magnet Range:", x + 20, y)
+    g.print(tostring(self.modifications.ball.magnetRange), x + 150, y)
+end
+
+function LegReachModifier:drawAdvancedTab(y)
+    local g = love.graphics
+    local x = self.gui.windowX + 10
+    local lineHeight = 25
+    
+    g.setFont(self.gui.font)
+    g.setColor(1, 1, 1)
+    
+    g.print("Advanced Settings:", x, y)
+    
+    y = y + lineHeight * 2
+    g.print("Debug Mode:", x, y)
+    self:drawCheckbox(x + 100, y, self.config.showDebug)
+    
+    y = y + lineHeight * 2
+    g.print("Hotkeys:", x, y)
+    g.print("F1 - Toggle GUI", x + 20, y + lineHeight)
+    g.print("F2 - Toggle Debug", x + 20, y + lineHeight * 2)
+    g.print("F3 - Quick Enable/Disable", x + 20, y + lineHeight * 3)
+    g.print("F4 - Cycle Leg Selection", x + 20, y + lineHeight * 4)
+    
+    y = y + lineHeight * 6
+    g.print("Status: "..(self.config.enabled and "ACTIVE" or "INACTIVE"), x, y)
+end
+
+function LegReachModifier:drawCheckbox(x, y, checked)
+    local g = love.graphics
+    g.setColor(0.3, 0.3, 0.3)
+    g.rectangle("line", x, y, 20, 20)
+    
+    if checked then
+        g.setColor(0.2, 0.8, 0.2)
+        g.rectangle("fill", x + 3, y + 3, 14, 14)
+    end
+end
+
+function LegReachModifier:drawRadioButton(x, y, label, selected)
+    local g = love.graphics
+    g.setColor(1, 1, 1)
+    g.print(label, x + 25, y)
+    
+    g.setColor(0.3, 0.3, 0.3)
+    g.circle("line", x + 10, y + 10, 8)
+    
+    if selected then
+        g.setColor(0.2, 0.8, 0.2)
+        g.circle("fill", x + 10, y + 10, 5)
+    end
+end
+
+function LegReachModifier:drawSlider(x, y, width, value, minVal, maxVal)
+    local g = love.graphics
+    local normalizedValue = (value - minVal) / (maxVal - minVal)
+    
+    -- Track
+    g.setColor(0.3, 0.3, 0.3)
+    g.rectangle("fill", x, y + 7, width, 6)
+    
+    -- Handle
+    g.setColor(0.8, 0.8, 0.8)
+    g.rectangle("fill", x + normalizedValue * (width - 10), y, 10, 20)
+end
+
+function LegReachModifier:drawButton(x, y, text, width, height)
+    local g = love.graphics
+    g.setColor(0.4, 0.4, 0.4)
+    g.rectangle("fill", x, y, width, height)
+    g.setColor(0.6, 0.6, 0.6)
+    g.rectangle("line", x, y, width, height)
+    
+    g.setColor(1, 1, 1)
+    g.setFont(self.gui.buttonFont)
+    g.print(text, x + (width - g.getFont():getWidth(text)) / 2, y + (height - g.getFont():getHeight()) / 2)
+end
+
+-- Input handling
+function LegReachModifier:mousepressed(x, y, button)
+    if not self.gui.visible then return end
+    
+    local gui = self.gui
+    
+    -- Check if clicking on window
+    if x >= gui.windowX and x <= gui.windowX + gui.windowWidth and
+       y >= gui.windowY and y <= gui.windowY + gui.windowHeight then
+        
+        -- Close button
+        if x >= gui.windowX + gui.windowWidth - 25 and x <= gui.windowX + gui.windowWidth - 5 and
+           y >= gui.windowY + 5 and y <= gui.windowY + 25 then
+            gui.visible = false
+            return
+        end
+        
+        -- Title bar dragging
+        if y <= gui.windowY + 30 then
+            gui.dragging = true
+            gui.dragOffsetX = x - gui.windowX
+            gui.dragOffsetY = y - gui.windowY
+            return
+        end
+        
+        -- Tab switching
+        local tabY = gui.windowY + 35
+        if y >= tabY and y <= tabY + 25 then
+            if x >= gui.windowX + 10 and x <= gui.windowX + 70 then
+                gui.tab = "main"
+            elseif x >= gui.windowX + 80 and x <= gui.windowX + 140 then
+                gui.tab = "body"
+            elseif x >= gui.windowX + 150 and x <= gui.windowX + 210 then
+                gui.tab = "advanced"
+            end
+        end
+    end
+end
+
+function LegReachModifier:mousereleased(x, y, button)
+    self.gui.dragging = false
+end
+
+function LegReachModifier:mousemoved(x, y, dx, dy)
+    if self.gui.dragging then
+        self.gui.windowX = x - self.gui.dragOffsetX
+        self.gui.windowY = y - self.gui.dragOffsetY
+    end
+end
+
+function LegReachModifier:keypressed(key)
+    if key == "f1" then
+        self.gui.visible = not self.gui.visible
+    elseif key == "f2" then
+        self.config.showDebug = not self.config.showDebug
+    elseif key == "f3" then
+        self.config.enabled = not self.config.enabled
+    elseif key == "f4" then
+        -- Cycle through leg selections
+        if self.config.currentLeg == "left" then
+            self.config.currentLeg = "right"
+        elseif self.config.currentLeg == "right" then
+            self.config.currentLeg = "both"
+        else
+            self.config.currentLeg = "left"
+        end
+    end
+end
+
+-- Core modification functions
+function LegReachModifier:extendLegCollision(player, leg, actionType)
+    if not self.config.enabled then return end
+    if not self.config.collisionTypes[actionType] then return end
+    
+    -- Check if this leg should be modified
+    if self.config.currentLeg == "left" and leg ~= "left" then return end
+    if self.config.currentLeg == "right" and leg ~= "right" then return end
+    
+    -- Extend the collision box
+    local originalReach = player:getLegReach(leg)
+    local extendedReach = originalReach * self.config.reachMultiplier
+    
+    -- Apply the modification
+    player:setLegReach(leg, extendedReach)
+    
+    if self.config.showDebug then
+        print(string.format("[LegReach] Extended %s leg reach for %s: %.1f -> %.1f", 
+              leg, actionType, originalReach, extendedReach))
+    end
+end
+
+function LegReachModifier:modifyArms(player)
+    if not self.modifications.arms.enabled then return end
+    
+    local arms = self.modifications.arms
+    if arms.leftArm then
+        player:setArmReach("left", player:getArmReach("left") * arms.reachMultiplier)
+    end
+    if arms.rightArm then
+        player:setArmReach("right", player:getArmReach("right") * arms.reachMultiplier)
+    end
+end
+
+function LegReachModifier:modifyHead(player)
+    if not self.modifications.head.enabled then return end
+    
+    local head = self.modifications.head
+    player:setHeadCollisionSize(player:getHeadCollisionSize() * head.collisionSize)
+    player:setHeadReach(player:getHeadReach() * head.reachMultiplier)
+end
+
+function LegReachModifier:modifyBall(ball)
+    local ballMod = self.modifications.ball
+    
+    -- Size modification
+    ball:setSize(ball:getSize() * ballMod.sizeMultiplier)
+    ball:setCollisionSize(ball:getCollisionSize() * ballMod.collisionMultiplier)
+    
+    -- Magnet effect
+    if ballMod.magnetEffect then
+        -- Apply magnet effect to pull ball closer
+        local player = getLocalPlayer()
+        local distance = getDistance(player, ball)
+        
+        if distance <= ballMod.magnetRange then
+            local force = (ballMod.magnetRange - distance) / ballMod.magnetRange
+            applyForceTowards(ball, player, force * 100)
+        end
+    end
+end
+
+-- Game hook functions
+function LegReachModifier:hookGameFunctions()
+    -- This would be implemented based on the specific game
+    -- Example hooks for common game functions:
+    
+    -- Hook kick function
+    if game.kick then
+        self.gameHooks.originalKickFunc = game.kick
+        game.kick = function(player, leg, power, direction)
+            self:extendLegCollision(player, leg, "kick")
+            return self.gameHooks.originalKickFunc(player, leg, power, direction)
+        end
+    end
+    
+    -- Hook tackle function
+    if game.tackle then
+        self.gameHooks.originalTackleFunc = game.tackle
+        game.tackle = function(player, leg, direction)
+            self:extendLegCollision(player, leg, "tackle")
+            return self.gameHooks.originalTackleFunc(player, leg, direction)
+        end
+    end
+    
+    -- Hook intercept function
+    if game.intercept then
+        self.gameHooks.originalInterceptFunc = game.intercept
+        game.intercept = function(player, leg)
+            self:extendLegCollision(player, leg, "intercept")
+            return self.gameHooks.originalInterceptFunc(player, leg)
+        end
+    end
+end
+
+function LegReachModifier:unhookGameFunctions()
+    -- Restore original functions
+    if self.gameHooks.originalKickFunc then
+        game.kick = self.gameHooks.originalKickFunc
+    end
+    if self.gameHooks.originalTackleFunc then
+        game.tackle = self.gameHooks.originalTackleFunc
+    end
+    if self.gameHooks.originalInterceptFunc then
+        game.intercept = self.gameHooks.originalInterceptFunc
+    end
+end
+
+-- Debug visualization
+function LegReachModifier:drawDebug()
+    if not self.config.showDebug then return end
+    
+    local g = love.graphics
+    g.setColor(0, 1, 0, 0.3)
+    
+    -- Draw extended collision areas (this would need to be adapted to your game)
+    local player = getLocalPlayer()
+    if player then
+        local x, y = player:getPosition()
+        
+        -- Draw leg reach circles
+        if self.config.currentLeg == "left" or self.config.currentLeg == "both" then
+            local leftReach = player:getLegReach("left") * self.config.reachMultiplier
+            g.circle("line", x - 20, y, leftReach)
+        end
+        
+        if self.config.currentLeg == "right" or self.config.currentLeg == "both" then
+            local rightReach = player:getLegReach("right") * self.config.reachMultiplier
+            g.circle("line", x + 20, y, rightReach)
+        end
+    end
+end
+
+-- Configuration save/load
+function LegReachModifier:saveConfig(filename)
+    filename = filename or "leg_reach_config.lua"
+    local config = {
+        config = self.config,
+        modifications = self.modifications
+    }
+    
+    local serialized = "return " .. self:tableToString(config)
+    love.filesystem.write(filename, serialized)
+end
+
+function LegReachModifier:loadConfig(filename)
+    filename = filename or "leg_reach_config.lua"
+    
+    if love.filesystem.exists(filename) then
+        local chunk = love.filesystem.load(filename)
+        if chunk then
+            local config = chunk()
+            self.config = config.config or self.config
+            self.modifications = config.modifications or self.modifications
+        end
+    end
+end
+
+function LegReachModifier:tableToString(t, indent)
+    indent = indent or 0
+    local str = "{\n"
+    local indentStr = string.rep("  ", indent + 1)
+    
+    for k, v in pairs(t) do
+        str = str .. indentStr .. "[" .. self:valueToString(k) .. "] = "
+        
+        if type(v) == "table" then
+            str = str .. self:tableToString(v, indent + 1)
+        else
+            str = str .. self:valueToString(v)
+        end
+        
+        str = str .. ",\n"
+    end
+    
+    str = str .. string.rep("  ", indent) .. "}"
+    return str
+end
+
+function LegReachModifier:valueToString(v)
+    if type(v) == "string" then
+        return '"' .. v .. '"'
+    else
+        return tostring(v)
+    end
+end
+
+-- Initialize
+function LegReachModifier:init()
+    self:initGUI()
+    self:hookGameFunctions()
+    self:loadConfig()
+end
+
+-- Update function (call this in your game's update)
+function LegReachModifier:update(dt)
+    -- Update any time-based effects here
+    if self.modifications.ball.magnetEffect then
+        local ball = getBall()
+        if ball then
+            self:modifyBall(ball)
+        end
+    end
+end
+
+-- Draw function (call this in your game's draw)
+function LegReachModifier:draw()
+    self:drawGUI()
+    self:drawDebug()
+end
+
+-- Global instance
+local legReachModifier = LegReachModifier
+
+-- LÖVE callbacks (if using LÖVE)
+function love.load()
+    legReachModifier:init()
+end
+
+function love.update(dt)
+    legReachModifier:update(dt)
+end
+
+function love.draw()
+    legReachModifier:draw()
+end
+
+function love.mousepressed(x, y, button)
+    legReachModifier:mousepressed(x, y, button)
+end
+
+function love.mousereleased(x, y, button)
+    legReachModifier:mousereleased(x, y, button)
+end
+
+function love.mousemoved(x, y, dx, dy)
+    legReachModifier:mousemoved(x, y, dx, dy)
+end
+
+function love.keypressed(key)
+    legReachModifier:keypressed(key)
+end
+
+-- Return the module
+return legReachModifier
